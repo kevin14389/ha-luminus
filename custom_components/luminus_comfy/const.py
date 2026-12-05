@@ -79,6 +79,7 @@ ATTR_CONSOMMATION_KWH = "consommation_kwh"
 ATTR_PRODUCTION_KWH = "production_kwh"
 SERVICE_DEFINIR_CUMUL_PERIODE = "definir_cumul_periode"
 ATTR_CUMUL_KWH = "cumul_kwh"
+SERVICE_CORRIGER_MOIS_EN_COURS = "corriger_mois_en_cours"
 
 # --- Stockage persisté (voir store.py) ---
 STORE_VERSION = 1
@@ -92,6 +93,15 @@ SIGNAL_MAJ = "luminus_comfy_maj_{}"
 # valeur a commencé un nouveau cycle ; une baisse plus faible est du
 # bruit de mesure (même seuil que les statistiques de Home Assistant).
 SEUIL_NOUVEAU_CYCLE = 0.9
+
+# Une hausse plus forte que SAUT_MAX_KWH + PUISSANCE_MAX_KW x heures
+# écoulées depuis le relevé précédent est impossible pour un raccordement
+# domestique (3 x 63 A ~ 43 kW) : c'est un compteur source qui est
+# reparti de 0 puis a repris son index. Elle est ignorée.
+PUISSANCE_MAX_KW = 50
+SAUT_MAX_KWH = 100
+# Écart supposé quand l'heure du relevé précédent est inconnue.
+HEURES_SI_INCONNU = 24
 
 # Heure de clôture quotidienne
 DAILY_CLOSEOUT_HOUR = 0

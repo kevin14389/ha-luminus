@@ -164,6 +164,26 @@ est compté exactement une fois :
   est repris à son retour ;
 - clôture lancée deux fois (redémarrage pile à minuit) : sans effet.
 
+**Sauts impossibles.** Si un capteur source augmente d'un coup plus
+que ce qu'un raccordement domestique peut fournir (plus de 100 kWh +
+50 kWh par heure écoulée depuis son relevé précédent), le saut est
+ignoré et une notification "Saut de compteur ignoré" le signale. Cas
+typique : le lecteur du compteur (P1) redémarre, l'index passe par 0
+puis revient, et l'`utility_meter` qui sert de source compte tout l'index
+comme consommation du jour. (Décocher "Réinitialisation périodique" sur
+l'`utility_meter` n'y change rien : il compte ce saut quel que soit ce
+réglage.) L'énergie tirée pendant les quelques secondes du redémarrage
+n'est pas comptée.
+
+**Corriger les jours déjà clôturés du mois en cours.** Le service
+**"Corriger le mois en cours"** (`luminus_comfy.corriger_mois_en_cours`,
+champs `consommation_kwh` et `production_kwh`) remplace les kWh prélevés
+et injectés du 1er du mois jusqu'à hier par les vraies valeurs (MyOres),
+et ajuste le coût du mois et le cumul de période de la différence. Le
+coût fixe et les corrections manuelles déjà appliquées sont conservés ;
+la journée en cours n'est pas touchée. À ne pas utiliser si le prix a
+changé depuis le début du mois.
+
 **Tarifs.** Les calculs lisent directement la valeur des entités
 `number` / `switch` / `date` de l'intégration, pas leur entity_id : les
 renommer ne casse rien.
@@ -529,6 +549,14 @@ entities:
 
 ## Notes de version (bugs corrigés après usage réel)
 
+- **2.1.0 - saut de compteur compté comme consommation.** Début
+  décembre 2026, environ 21 700 kWh prélevés et 16 700 kWh injectés
+  fantômes ont été comptés en 4 jours (soit ~4 460 € de "coût du mois"),
+  probablement après un redémarrage du lecteur P1 : l'utility_meter
+  source compte alors tout l'index comme consommation du jour, et la
+  2.0.0 le reprenait tel quel. La 2.1.0 ignore et signale tout saut
+  physiquement impossible (voir "Sauts impossibles"), et le nouveau
+  service `corriger_mois_en_cours` permet de remettre le mois d'aplomb.
 - **2.0.0 - réécriture du cœur, avec tests.** Les trois bugs trouvés en
   production (résumé de mois jamais renvoyé, entity_id trop longs,
   clôture de minuit qui ne tournait pas) avaient la même cause : le code

@@ -19,6 +19,7 @@ from .const import (
     ATTR_MOIS,
     ATTR_PRODUCTION_KWH,
     DOMAIN,
+    SERVICE_CORRIGER_MOIS_EN_COURS,
     SERVICE_DEFINIR_CUMUL_PERIODE,
     SERVICE_DEFINIR_MOIS_HISTORIQUE,
 )
@@ -34,6 +35,12 @@ _SCHEMA_MOIS = vol.Schema(
     }
 )
 _SCHEMA_CUMUL = vol.Schema({vol.Required(ATTR_CUMUL_KWH): vol.Coerce(float)})
+_SCHEMA_MOIS_EN_COURS = vol.Schema(
+    {
+        vol.Required(ATTR_CONSOMMATION_KWH): vol.Coerce(float),
+        vol.Required(ATTR_PRODUCTION_KWH): vol.Coerce(float),
+    }
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -55,11 +62,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _definir_cumul(call: ServiceCall) -> None:
         await _coordinateur(hass).async_definir_cumul_periode(call.data[ATTR_CUMUL_KWH])
 
+    async def _corriger_mois_en_cours(call: ServiceCall) -> None:
+        await _coordinateur(hass).async_corriger_mois_en_cours(
+            call.data[ATTR_CONSOMMATION_KWH], call.data[ATTR_PRODUCTION_KWH]
+        )
+
     hass.services.async_register(
         DOMAIN, SERVICE_DEFINIR_MOIS_HISTORIQUE, _definir_mois, schema=_SCHEMA_MOIS
     )
     hass.services.async_register(
         DOMAIN, SERVICE_DEFINIR_CUMUL_PERIODE, _definir_cumul, schema=_SCHEMA_CUMUL
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CORRIGER_MOIS_EN_COURS,
+        _corriger_mois_en_cours,
+        schema=_SCHEMA_MOIS_EN_COURS,
     )
     return True
 
@@ -69,6 +87,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unloaded:
         hass.services.async_remove(DOMAIN, SERVICE_DEFINIR_MOIS_HISTORIQUE)
         hass.services.async_remove(DOMAIN, SERVICE_DEFINIR_CUMUL_PERIODE)
+        hass.services.async_remove(DOMAIN, SERVICE_CORRIGER_MOIS_EN_COURS)
         # Écrit tout de suite ce qui attendait une sauvegarde différée,
         # avant qu'un rechargement ne relise le fichier.
         await entry.runtime_data.store.async_save()

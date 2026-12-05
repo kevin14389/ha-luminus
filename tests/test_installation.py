@@ -62,8 +62,10 @@ async def test_services_enregistres_puis_retires(hass: HomeAssistant, entry) -> 
     await installer(hass, entry)
     assert hass.services.has_service(DOMAIN, "definir_mois_historique")
     assert hass.services.has_service(DOMAIN, "definir_cumul_periode")
+    assert hass.services.has_service(DOMAIN, "corriger_mois_en_cours")
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert not hass.services.has_service(DOMAIN, "definir_mois_historique")
     assert not hass.services.has_service(DOMAIN, "definir_cumul_periode")
+    assert not hass.services.has_service(DOMAIN, "corriger_mois_en_cours")

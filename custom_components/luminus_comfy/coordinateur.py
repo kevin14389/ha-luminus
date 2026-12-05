@@ -47,9 +47,12 @@ from .const import (
     DAILY_CLOSEOUT_SECOND,
     DATETIME_DATE_DEBUT_CONTRAT,
     DATETIME_PRIX_ENERGIE_DATE_EFFET,
+    HEURES_SI_INCONNU,
     NUM_PRIX_ENERGIE_TTC,
     NUM_PRIX_ENERGIE_TTC_PROCHAIN,
     NUMBER_DEFINITIONS,
+    PUISSANCE_MAX_KW,
+    SAUT_MAX_KWH,
     SEUIL_NOUVEAU_CYCLE,
     SIGNAL_MAJ,
     SWITCH_CHANGEMENT_PRIX_PROGRAMME,
@@ -68,6 +71,10 @@ def _flottant(valeur: Any) -> float | None:
         return float(valeur)
     except (TypeError, ValueError):
         return None
+
+
+def _instant(texte: str | None) -> datetime | None:
+    return dt_util.parse_datetime(texte) if texte else None
 
 
 def _mois_precedent(annee: int, mois: int) -> str:
@@ -93,7 +100,6 @@ class LuminusCoordinateur:
         # Entités number/switch/date par clé, pour republier leur état
         # quand le coordinateur modifie leur valeur.
         self.entites: dict[str, Entity] = {}
-        self._releve_le: dict[str, datetime] = {}
         self._initialisation = False
         self._stockage_perdu = False
 
@@ -169,17 +175,18 @@ class LuminusCoordinateur:
         valeur = _flottant(state.state)
         if valeur is None:
             return False
-        # Selon la version de Home Assistant, un changement d'état est
-        # notifié avec un tour de boucle de retard : il peut arriver
-        # après que la clôture a déjà lu un état plus récent.
-        if state.last_updated < self._releve_le.get(entity_id, state.last_updated):
-            return False
-        self._releve_le[entity_id] = state.last_updated
         reset = state.attributes.get("last_reset")
         reset = None if reset is None else str(reset)
 
         etat = self.etat
         precedent = etat.releves.get(entity_id)
+        depuis = _instant(precedent.get("le")) if precedent else None
+        # Selon la version de Home Assistant, un changement d'état est
+        # notifié avec un tour de boucle de retard : il peut arriver
+        # après que la clôture a déjà lu un état plus récent.
+        if depuis is not None and state.last_updated < depuis:
+            return False
+
         if precedent is None:
             # Jamais relevé. À la toute première mise en route, un
             # compteur qui annonce son dernier reset (utility_meter) est
@@ -188,7 +195,11 @@ class LuminusCoordinateur:
             # valeur actuelle : rien ne dit que c'est un compteur
             # journalier, et un capteur ajouté après coup mesure une
             # journée déjà comptée par celui qu'il remplace.
-            delta = valeur if self._initialisation and reset is not None else 0.0
+            if self._initialisation and reset is not None:
+                delta = valeur
+                depuis = _instant(reset)
+            else:
+                delta = 0.0
         else:
             ancienne = precedent["valeur"]
             if reset is not None and precedent["reset"] is not None:
@@ -205,8 +216,21 @@ class LuminusCoordinateur:
                 delta = fin - ancienne + valeur
             else:
                 delta = max(valeur - ancienne, 0.0)
-        etat.releves[entity_id] = {"valeur": valeur, "reset": reset}
+        etat.releves[entity_id] = {
+            "valeur": valeur,
+            "reset": reset,
+            "le": state.last_updated.isoformat(),
+        }
 
+        if depuis is None:
+            heures = HEURES_SI_INCONNU
+        else:
+            heures = max((state.last_updated - depuis).total_seconds() / 3600, 0)
+        if delta > SAUT_MAX_KWH + PUISSANCE_MAX_KW * heures:
+            # Le relevé devient la nouvelle référence : la suite est
+            # comptée normalement, seul le saut est écarté.
+            self._async_signaler_saut(entity_id, delta, state.last_updated)
+            return False
         if not delta:
             return False
         if entity_id in self._sources_prelevement:
@@ -214,6 +238,27 @@ class LuminusCoordinateur:
         else:
             etat.injection_en_cours = round(etat.injection_en_cours + delta, 6)
         return True
+
+    @callback
+    def _async_signaler_saut(self, entity_id: str, delta: float, quand: datetime) -> None:
+        _LOGGER.warning("Saut de %s kWh ignoré sur %s", round(delta, 1), entity_id)
+        moment = dt_util.as_local(quand).strftime("%d/%m/%Y à %H:%M")
+        self._async_notifier(
+            [
+                (
+                    "⚠️ Luminus - Saut de compteur ignoré",
+                    f"{entity_id} a augmenté de {round(delta, 1)} kWh d'un coup le "
+                    f"{moment}, plus que ce qu'un raccordement domestique peut "
+                    "fournir dans ce délai. Ce saut n'a pas été compté. Cause "
+                    "habituelle : le lecteur du compteur (P1) est reparti de 0 "
+                    "puis a repris l'index, et un utility_meter a compté tout "
+                    "l'index comme de la consommation. Vérifie l'historique de ce "
+                    "capteur ; si cette énergie était réelle, ajoute-la avec le "
+                    "service corriger_mois_en_cours.",
+                    f"luminus_saut_{entity_id}",
+                )
+            ]
+        )
 
     # --- Valeurs affichées par les capteurs ---
 
@@ -477,6 +522,47 @@ class LuminusCoordinateur:
                     f"Coût total : {resume['cout_total_eur']} € — "
                     f"Prix moyen : {resume['prix_moyen_kwh']} €/kWh",
                     f"luminus_mois_{mois}",
+                )
+            ]
+        )
+
+    async def async_corriger_mois_en_cours(
+        self, consommation_kwh: float, production_kwh: float
+    ) -> None:
+        """Remplace les kWh des jours déjà clôturés du mois en cours (par
+        exemple par les valeurs de MyOres) et ajuste le coût du mois et le
+        cumul de période de la différence, au tarif actuel. Le coût fixe
+        et les corrections manuelles déjà appliquées sont conservés. Hypothèse :
+        pas de changement de prix depuis le début du mois (il remet le
+        cumul de période à 0)."""
+        if consommation_kwh < 0 or production_kwh < 0:
+            raise ServiceValidationError("La consommation et la production doivent être >= 0.")
+        etat = self.etat
+        aujourdhui = self.aujourdhui()
+        cumul_debut = etat.net_cumule_periode - (etat.conso_mois_kwh - etat.injection_mois_kwh)
+        _cumul, cout_avant = calc.cout_variable(
+            self.valeurs, aujourdhui, etat.conso_mois_kwh, etat.injection_mois_kwh, cumul_debut
+        )
+        cumul_apres, cout_apres = calc.cout_variable(
+            self.valeurs, aujourdhui, consommation_kwh, production_kwh, cumul_debut
+        )
+        ancien = etat.accumulateur_mois
+        etat.accumulateur_mois = round(ancien - cout_avant + cout_apres, 4)
+        etat.conso_mois_kwh = round(consommation_kwh, 3)
+        etat.injection_mois_kwh = round(production_kwh, 3)
+        etat.net_cumule_periode = round(cumul_apres, 3)
+        await self.store.async_save()
+        self.async_signaler()
+        self._async_notifier(
+            [
+                (
+                    "Luminus - Mois en cours corrigé",
+                    f"Jours déjà clôturés : {etat.conso_mois_kwh} kWh prélevés, "
+                    f"{etat.injection_mois_kwh} kWh injectés.\n"
+                    f"Coût de ces jours : {round(etat.accumulateur_mois, 2)} € "
+                    f"(avant : {round(ancien, 2)} €). "
+                    f"Cumul de période : {etat.net_cumule_periode} kWh.",
+                    "luminus_mois_en_cours_corrige",
                 )
             ]
         )

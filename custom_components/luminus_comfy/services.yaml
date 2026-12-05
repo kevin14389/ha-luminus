@@ -62,3 +62,39 @@ definir_cumul_periode:
           step: 0.001
           mode: box
           unit_of_measurement: kWh
+
+corriger_mois_en_cours:
+  name: Corriger le mois en cours
+  description: >-
+    Remplace les kWh prélevés et injectés des jours DÉJÀ CLÔTURÉS du mois
+    en cours (hier et avant, pas aujourd'hui) par les valeurs données -
+    par exemple celles de MyOres après un saut de compteur. Le coût du
+    mois et le cumul net de la période sont ajustés de la différence au
+    tarif actuel ; le coût fixe et les corrections manuelles déjà
+    appliquées sont conservés. Ne pas utiliser si le prix a changé
+    depuis le début du mois.
+  fields:
+    consommation_kwh:
+      name: Prélèvement (kWh)
+      description: Total prélevé du 1er du mois jusqu'à hier inclus.
+      required: true
+      example: 192.4
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 0.001
+          mode: box
+          unit_of_measurement: kWh
+    production_kwh:
+      name: Injection (kWh)
+      description: Total injecté du 1er du mois jusqu'à hier inclus.
+      required: true
+      example: 6.1
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 0.001
+          mode: box
+          unit_of_measurement: kWh
